@@ -1,0 +1,18 @@
+{
+  "name": "aeertt-backend",
+  "version": "2.0.0",
+  "description": "API de paiement des cotisations — AEERTT",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.0",
+    "express-rate-limit": "^7.4.0",
+    "helmet": "^8.0.0",
+    "qrcode": "^1.5.4"
+  }
+}
