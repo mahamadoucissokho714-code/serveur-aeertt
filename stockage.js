@@ -1,3 +1,4 @@
+
 'use strict';
 
 /*
@@ -18,8 +19,19 @@ const path = require('path');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const FILE = path.join(DATA_DIR, 'paiements.json');
-const U_URL = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/$/, '');
-const U_TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+// Nettoie une valeur collée à la main : guillemets, espaces, retours à la ligne, morceau de code…
+function nettoyerUrl(v) {
+  const m = String(v || '').match(/https?:\/\/[^\s'"`,;)]+/);
+  return m ? m[0].replace(/\/$/, '') : '';
+}
+function nettoyerJeton(v) {
+  let t = String(v || '');
+  const m = t.match(/token['"]?\s*[:=]\s*['"]([^'"\s]+)['"]/i) || t.match(/TOKEN\s*=\s*"?([^"\s]+)"?/);
+  if (m) t = m[1];
+  return t.replace(/^[\s'"`]+|[\s'"`,;]+$/g, '').replace(/\s+/g, '');
+}
+const U_URL = nettoyerUrl(process.env.UPSTASH_REDIS_REST_URL);
+const U_TOKEN = nettoyerJeton(process.env.UPSTASH_REDIS_REST_TOKEN);
 const CLE = process.env.STOCKAGE_CLE || 'aeertt:paiements';
 
 const MODE = U_URL && U_TOKEN ? 'upstash' : 'fichier';
@@ -141,8 +153,20 @@ const upstash = {
 
 const base = MODE === 'upstash' ? upstash : fichier;
 
+/** Teste la connexion à la base (sans rien écrire). Ne révèle aucun secret. */
+async function verifier() {
+  if (MODE !== 'upstash') return { mode: MODE, ok: true };
+  try {
+    await commande(['PING']);
+    return { mode: MODE, ok: true, jeton_longueur: U_TOKEN.length };
+  } catch (e) {
+    return { mode: MODE, ok: false, erreur: String(e.message).slice(0, 160), jeton_longueur: U_TOKEN.length, url_ok: /^https:\/\/[\w.-]+$/.test(U_URL) };
+  }
+}
+
 module.exports = {
   MODE,
+  verifier,
   tous: base.tous,
   trouver: base.trouver,
   ajouter: base.ajouter,
