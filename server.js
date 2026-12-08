@@ -120,11 +120,12 @@ app.use(
 );
 
 /* ---------- Routes publiques ---------- */
-app.get('/api/health', (req, res) => {
+app.get('/api/health', wrap(async (req, res) => {
   const out = { status: 'ok', uptime: process.uptime(), time: new Date().toISOString(), stockage: stockage.MODE };
   if (STOCKAGE_FRAGILE) out.avertissement = 'stockage temporaire : les données seront perdues au redémarrage';
+  out.base = await stockage.verifier();
   res.json(out);
-});
+}));
 
 // Fonctions disponibles (le site masque PayTech s'il n'est pas configuré)
 app.get('/api/config', (req, res) => {
