@@ -119,7 +119,7 @@ app.use(
   rateLimit({ windowMs: 15 * 60 * 1000, max: 150, standardHeaders: true, legacyHeaders: false })
 );
 
-/* ---------- Routes publiques ---------- */
+/* ---------- Routes publiques ---------- */require('./rappels')(app, { stockage, admin, wrap }); // rappels de fin de mois
 app.get('/api/health', wrap(async (req, res) => {
   const out = { status: 'ok', uptime: process.uptime(), time: new Date().toISOString(), stockage: stockage.MODE };
   if (STOCKAGE_FRAGILE) out.avertissement = 'stockage temporaire : les données seront perdues au redémarrage';
