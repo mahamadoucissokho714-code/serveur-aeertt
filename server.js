@@ -25,7 +25,7 @@ const REGIONS = [
   'Louga', 'Matam', 'Saint-Louis', 'Sédhiou', 'Tambacounda', 'Thiès',
   'Ziguinchor', 'Autre',
 ];
-const MOYENS = ['PayTech', 'Wave', 'Orange Money', 'Espèces'];
+const MOYENS = ['PayTech', 'SasPay', 'Wave', 'Orange Money', 'Espèces'];
 const STATUTS = ['en_attente', 'valide', 'rejete'];
 
 // Render (offre gratuite) efface les fichiers à chaque veille : sans base Upstash, les paiements seraient perdus
