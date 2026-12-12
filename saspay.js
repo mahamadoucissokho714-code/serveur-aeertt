@@ -53,8 +53,13 @@ async function appel(chemin, { method = 'GET', body } = {}) {
     /* réponse non JSON */
   }
   if (!res.ok || (json && json.success === false)) {
-    const msg = json && json.error && (json.error.message || json.error.code);
-    throw new Error(`SasPay HTTP ${res.status}${msg ? ' : ' + String(msg).slice(0, 120) : ''}`);
+    // Détail de l'erreur (champ refusé, etc.) pour les journaux : jamais la clé, jamais l'en-tête d'autorisation
+    let msg = '';
+    if (json) {
+      const e = json.error || json.errors || json.detail || json.message;
+      msg = typeof e === 'string' ? e : JSON.stringify(e || json);
+    }
+    throw new Error(`SasPay HTTP ${res.status}${msg ? ' : ' + String(msg).replace(/sk_(live|test)_\S+/g, '[clé]').slice(0, 300) : ''}`);
   }
   return (json && json.data) || json || {};
 }
@@ -191,3 +196,4 @@ function installer(app, deps) {
 }
 
 module.exports = { etat, creerSession, evaluer, reconcilier, reconcilierListe, installer };
+
