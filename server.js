@@ -8,6 +8,7 @@ const rateLimit = require('express-rate-limit');
 const QRCode = require('qrcode');
 const { envoyerSms } = require('./sms');
 const paytech = require('./paytech');
+const saspay = require('./saspay');
 const stockage = require('./stockage');
 
 const app = express();
@@ -43,7 +44,7 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({ origin: ALLOWED_ORIGIN }));
-app.use(express.json({ limit: '20kb' }));
+app.use(express.json({ limit: '20kb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false, limit: '20kb' }));
 
 /* ---------- Validation ---------- */
@@ -114,6 +115,10 @@ app.post(
   })
 );
 
+// SasPay : webhook signé + vérification auprès de SasPay (avant la limitation de débit)
+const depsSaspay = { stockage, wrap, envoyerSms, fcfa, adminPhone: ADMIN_PHONE };
+saspay.installer(app, depsSaspay);
+
 app.use(
   '/api',
   rateLimit({ windowMs: 15 * 60 * 1000, max: 150, standardHeaders: true, legacyHeaders: false })
@@ -129,7 +134,7 @@ app.get('/api/health', wrap(async (req, res) => {
 
 // Fonctions disponibles (le site masque PayTech s'il n'est pas configuré)
 app.get('/api/config', (req, res) => {
-  res.json({ paytech: paytech.etat().ok });
+  res.json({ paytech: paytech.etat().ok, saspay: saspay.etat().ok });
 });
 
 // Enregistrer un paiement. PayTech : renvoie l'adresse de paiement ; autres moyens : reçu avec QR code
@@ -150,8 +155,9 @@ app.post(
     if (!MOYENS.includes(b.moyen)) erreurs.push('moyen de paiement');
 
     const enLigne = b.moyen === 'PayTech';
+    const auto = b.moyen === 'SasPay' && saspay.etat().ok; // SasPay configuré : paiement et validation automatiques
     const reference = typeof b.reference === 'string' ? b.reference.trim() : '';
-    if (b.moyen !== 'Espèces' && !enLigne && !/^[\w.-]{4,40}$/.test(reference)) {
+    if (b.moyen !== 'Espèces' && !enLigne && !auto && !/^[\w.-]{4,40}$/.test(reference)) {
       erreurs.push('référence de la transaction');
     }
 
@@ -169,7 +175,7 @@ app.post(
       }
     }
 
-    if (!enLigne && reference && (await stockage.existeReference(b.moyen, reference))) {
+    if (!enLigne && !auto && reference && (await stockage.existeReference(b.moyen, reference))) {
       return res.status(409).json({ error: 'Cette référence de transaction a déjà été utilisée.' });
     }
 
@@ -205,6 +211,27 @@ app.post(
       }
     }
 
+    // SasPay : on crée d'abord la page de paiement ; rien n'est enregistré si elle échoue
+    let saspayId = '';
+    if (auto) {
+      try {
+        const r = await saspay.creerSession({
+          numero,
+          montant,
+          prenom: b.prenom.trim(),
+          nom: b.nom.trim(),
+          returnUrl: verifierUrl,
+        });
+        saspayId = r.id;
+        redirectUrl = r.url;
+      } catch (err) {
+        console.error('Erreur SasPay :', err.message);
+        return res.status(502).json({
+          error: 'Impossible de contacter SasPay pour le moment. Réessayez dans quelques minutes.',
+        });
+      }
+    }
+
     const paiement = {
       numero,
       nom: b.nom.trim(),
@@ -216,13 +243,14 @@ app.post(
       mois: b.mois,
       montant,
       moyen: b.moyen,
-      reference: enLigne ? token : reference,
+      reference: enLigne ? token : auto ? saspayId : reference,
+      ...(auto ? { saspayId } : {}),
       statut: 'en_attente',
       date: new Date().toISOString(),
     };
     await stockage.ajouter(paiement);
 
-    if (enLigne) {
+    if (enLigne || auto) {
       return res.status(201).json({
         ok: true,
         message: 'Redirection vers la page de paiement sécurisée…',
@@ -263,7 +291,8 @@ app.get(
   wrap(async (req, res) => {
     const tel = normaliser(req.query.telephone || '');
     if (tel.length < 8) return res.status(400).json({ error: 'Numéro de téléphone invalide.' });
-    const paiements = (await stockage.tous()).filter((p) => p.tel === tel).map(publicView).reverse();
+    const siens = (await stockage.tous()).filter((p) => p.tel === tel);
+    const paiements = (await saspay.reconcilierListe(siens, depsSaspay)).map(publicView).reverse();
     const totalValide = paiements.filter((p) => p.statut === 'valide').reduce((s, p) => s + p.montant, 0);
     res.json({ paiements, totalValide });
   })
@@ -273,8 +302,9 @@ app.get(
 app.get(
   '/api/verifier/:numero',
   wrap(async (req, res) => {
-    const p = await stockage.trouver(req.params.numero.toUpperCase());
+    let p = await stockage.trouver(req.params.numero.toUpperCase());
     if (!p) return res.status(404).json({ error: 'Reçu introuvable.' });
+    if (p.moyen === 'SasPay' && p.statut === 'en_attente') [p] = await saspay.reconcilierListe([p], depsSaspay);
     const out = {
       ...publicView(p),
       titulaire: `${p.prenom} ${p.nom.charAt(0).toUpperCase()}.`,
@@ -414,3 +444,4 @@ const server = app.listen(PORT, () =>
   console.log(`API AEERTT démarrée sur le port ${PORT} (stockage : ${stockage.MODE})`)
 );
 ['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => server.close(() => process.exit(0))));
+
