@@ -79,6 +79,15 @@ const fichier = {
       ecrireFichier(liste);
     });
   },
+  async supprimer(numero) {
+    return exclusif(async () => {
+      const liste = lireFichier();
+      const reste = liste.filter((x) => x.numero !== numero);
+      if (reste.length === liste.length) return false;
+      ecrireFichier(reste);
+      return true;
+    });
+  },
   async maj(numero, fn) {
     return exclusif(async () => {
       const liste = lireFichier();
@@ -139,6 +148,9 @@ const upstash = {
       await commande(['HSET', CLE, paiement.numero, JSON.stringify(paiement)]);
     });
   },
+  async supprimer(numero) {
+    return exclusif(async () => Number(await commande(['HDEL', CLE, numero])) > 0);
+  },
   async maj(numero, fn) {
     return exclusif(async () => {
       const v = await commande(['HGET', CLE, numero]);
@@ -172,6 +184,8 @@ module.exports = {
   ajouter: base.ajouter,
   /** Applique fn(paiement) de façon atomique. Si fn retourne false, rien n'est écrit. */
   maj: base.maj,
+  /** Supprime définitivement un paiement. Retourne true s'il existait. */
+  supprimer: base.supprimer,
   async existeReference(moyen, reference) {
     return (await base.tous()).some((p) => p.moyen === moyen && p.reference === reference);
   },
