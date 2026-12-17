@@ -317,15 +317,48 @@ app.get(
 );
 
 /* ---------- Administration (trésorier) ---------- */
+// Limitation des essais de mot de passe : 3 échecs par adresse IP, puis blocage de 15 minutes
+// (même avec le bon jeton, pour que personne ne puisse deviner le mot de passe).
+const ESSAIS_MAX = 3;
+const BLOCAGE_MS = 15 * 60 * 1000;
+const essais = new Map(); // ip -> { n, debut }
+setInterval(() => {
+  const maintenant = Date.now();
+  for (const [ip, e] of essais) if (maintenant - e.debut > BLOCAGE_MS) essais.delete(ip);
+}, BLOCAGE_MS).unref();
+
 function admin(req, res, next) {
   if (!ADMIN_TOKEN) {
     return res.status(503).json({ error: 'Administration désactivée : définir ADMIN_TOKEN.' });
   }
+  const ip = req.ip || 'inconnue';
+  const maintenant = Date.now();
+  let e = essais.get(ip);
+  if (e && maintenant - e.debut > BLOCAGE_MS) {
+    essais.delete(ip);
+    e = undefined;
+  }
+  if (e && e.n >= ESSAIS_MAX) {
+    const minutes = Math.max(1, Math.ceil((e.debut + BLOCAGE_MS - maintenant) / 60000));
+    res.set('Retry-After', String(minutes * 60));
+    return res.status(429).json({ error: `Trop d'essais. Réessayez dans ${minutes} minute(s).` });
+  }
   const a = Buffer.from(String(req.get('x-admin-token') || ''));
   const b = Buffer.from(ADMIN_TOKEN);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return res.status(401).json({ error: 'Jeton invalide.' });
+    if (essais.size > 10000) essais.clear(); // garde-fou mémoire
+    if (!e) {
+      e = { n: 0, debut: maintenant };
+      essais.set(ip, e);
+    }
+    e.n += 1;
+    const restants = ESSAIS_MAX - e.n;
+    console.warn(`Admin : jeton invalide (essai ${e.n}/${ESSAIS_MAX})`);
+    return res.status(401).json({
+      error: restants > 0 ? `Jeton invalide. Essais restants : ${restants}.` : `Jeton invalide. Accès bloqué pendant 15 minutes.`,
+    });
   }
+  essais.delete(ip);
   next();
 }
 
@@ -357,6 +390,19 @@ app.post(
       envoyerSms(p.telephone, `AEERTT : votre paiement ${p.numero} n'a pas pu etre valide. Contactez le tresorier.`);
     }
     res.json({ ok: true, numero: p.numero, statut });
+  })
+);
+
+app.post(
+  '/api/admin/paiements/:numero/supprimer',
+  admin,
+  wrap(async (req, res) => {
+    const numero = String(req.params.numero || '').toUpperCase();
+    if (!/^REC-[0-9A-F]{8}$/.test(numero)) return res.status(400).json({ error: 'Numéro invalide.' });
+    const existait = await stockage.supprimer(numero);
+    if (!existait) return res.status(404).json({ error: 'Paiement introuvable.' });
+    console.log(`Admin : paiement ${numero} supprimé`);
+    res.json({ ok: true, numero });
   })
 );
 
@@ -444,4 +490,5 @@ const server = app.listen(PORT, () =>
   console.log(`API AEERTT démarrée sur le port ${PORT} (stockage : ${stockage.MODE})`)
 );
 ['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => server.close(() => process.exit(0))));
+
 
