@@ -163,6 +163,35 @@ const upstash = {
   },
 };
 
+/* ---------- Valeurs libres (événements, affiches) ---------- */
+// Clés internes seulement (jamais fournies par un visiteur) : lettres, chiffres, deux-points, tirets.
+const cleKv = (k) => {
+  if (!/^[a-z0-9:_-]{1,60}$/i.test(k)) throw new Error('clé invalide');
+  return k;
+};
+const KV_DIR = path.join(DATA_DIR, 'kv');
+const kvFichier = {
+  async get(k) {
+    try { return fs.readFileSync(path.join(KV_DIR, cleKv(k).replace(/:/g, '_')), 'utf8'); }
+    catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  },
+  async set(k, v) {
+    fs.mkdirSync(KV_DIR, { recursive: true });
+    const f = path.join(KV_DIR, cleKv(k).replace(/:/g, '_'));
+    fs.writeFileSync(f + '.tmp', String(v));
+    fs.renameSync(f + '.tmp', f);
+  },
+  async del(k) {
+    try { fs.unlinkSync(path.join(KV_DIR, cleKv(k).replace(/:/g, '_'))); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  },
+};
+const kvUpstash = {
+  async get(k) { const v = await commande(['GET', 'aeertt:' + cleKv(k)]); return v === null || v === undefined ? null : String(v); },
+  async set(k, v) { await commande(['SET', 'aeertt:' + cleKv(k), String(v)]); },
+  async del(k) { await commande(['DEL', 'aeertt:' + cleKv(k)]); },
+};
+const kv = MODE === 'upstash' ? kvUpstash : kvFichier;
+
 const base = MODE === 'upstash' ? upstash : fichier;
 
 /** Teste la connexion à la base (sans rien écrire). Ne révèle aucun secret. */
@@ -178,6 +207,11 @@ async function verifier() {
 
 module.exports = {
   MODE,
+  /** Valeurs texte libres : kvGet(cle), kvSet(cle, texte), kvDel(cle). exclusif(fn) sérialise une lecture-écriture. */
+  kvGet: kv.get,
+  kvSet: kv.set,
+  kvDel: kv.del,
+  exclusif,
   verifier,
   tous: base.tous,
   trouver: base.trouver,
