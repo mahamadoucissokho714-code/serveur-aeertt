@@ -125,6 +125,8 @@ app.use(
 );
 
 /* ---------- Routes publiques ---------- */require('./rappels')(app, { stockage, admin, wrap }); // rappels de fin de mois
+require('./evenements')(app, { stockage, admin, wrap, express }); // événements publiés par le trésorier
+require('./bureau-galerie')(app, { stockage, admin, wrap, express }); // bureau et galerie publiés par le trésorier
 app.get('/api/health', wrap(async (req, res) => {
   const out = { status: 'ok', uptime: process.uptime(), time: new Date().toISOString(), stockage: stockage.MODE };
   if (STOCKAGE_FRAGILE) out.avertissement = 'stockage temporaire : les données seront perdues au redémarrage';
@@ -285,13 +287,39 @@ app.post(
   })
 );
 
-// Historique d'un étudiant (par numéro de téléphone) — informations limitées
+// Historique d'un étudiant : il faut le numéro de téléphone ET le numéro d'un de ses reçus (REC-XXXXXXXX).
+// Sans le reçu, connaître le numéro de quelqu'un ne suffit pas pour voir ses paiements.
+const echecsHist = new Map(); // ip -> { n, debut }
+const HIST_ESSAIS_MAX = 10;
+setInterval(() => {
+  const t = Date.now();
+  for (const [ip, e] of echecsHist) if (t - e.debut > 15 * 60 * 1000) echecsHist.delete(ip);
+}, 15 * 60 * 1000).unref();
+
 app.get(
   '/api/historique',
   wrap(async (req, res) => {
+    const ip = req.ip || 'inconnue';
+    const t = Date.now();
+    let e = echecsHist.get(ip);
+    if (e && t - e.debut > 15 * 60 * 1000) { echecsHist.delete(ip); e = undefined; }
+    if (e && e.n >= HIST_ESSAIS_MAX) {
+      return res.status(429).json({ error: 'Trop d\'essais. Réessayez dans quelques minutes.' });
+    }
     const tel = normaliser(req.query.telephone || '');
+    const recu = String(req.query.recu || '').trim().toUpperCase();
     if (tel.length < 8) return res.status(400).json({ error: 'Numéro de téléphone invalide.' });
+    if (!/^REC-[0-9A-F]{8}$/.test(recu)) {
+      return res.status(400).json({ error: 'Saisissez le numéro d\'un de vos reçus (REC- suivi de 8 caractères).' });
+    }
     const siens = (await stockage.tous()).filter((p) => p.tel === tel);
+    // Même réponse si le téléphone est inconnu ou si le reçu n'est pas le sien : rien n'est révélé
+    if (!siens.some((p) => p.numero === recu)) {
+      if (echecsHist.size > 10000) echecsHist.clear();
+      if (!e) { e = { n: 0, debut: t }; echecsHist.set(ip, e); }
+      e.n += 1;
+      return res.status(403).json({ error: 'Téléphone ou numéro de reçu incorrect.' });
+    }
     const paiements = (await saspay.reconcilierListe(siens, depsSaspay)).map(publicView).reverse();
     const totalValide = paiements.filter((p) => p.statut === 'valide').reduce((s, p) => s + p.montant, 0);
     res.json({ paiements, totalValide });
@@ -482,6 +510,10 @@ app.get(
 app.use('/api', (req, res) => res.status(404).json({ error: 'Route introuvable' }));
 
 app.use((err, req, res, next) => {
+  const st = err && (err.status || err.statusCode);
+  if (st >= 400 && st < 500) {
+    return res.status(st).json({ error: st === 413 ? 'Fichier trop volumineux.' : 'Requête invalide.' });
+  }
   console.error(err);
   res.status(500).json({ error: 'Erreur interne du serveur' });
 });
@@ -490,5 +522,6 @@ const server = app.listen(PORT, () =>
   console.log(`API AEERTT démarrée sur le port ${PORT} (stockage : ${stockage.MODE})`)
 );
 ['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => server.close(() => process.exit(0))));
+
 
 
